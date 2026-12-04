@@ -6,6 +6,45 @@ SPDX-License-Identifier: MIT
 
 -->
 
+> [!IMPORTANT]
+> **This is an unofficial fork with one patch.** It is not affiliated with Intel. For the official runtime, use
+> [intel/compute-runtime](https://github.com/intel/compute-runtime).
+>
+> **Purpose:** fix a GPU hang on Linux with the i915 kernel driver.
+>
+> **Problem:** when the kernel reclaims memory and the host has free swap space, i915 releases idle GPU buffers.
+> Reclaim runs when free RAM is low. Usually the page cache fills the RAM, so this also occurs on a host with much
+> available memory. Without VM_BIND, only an execbuf that lists a buffer binds it again. In the direct submission mode
+> "ULLS light", the runtime adds the buffers to the list only if a new resource was created since the last ring
+> submit. Otherwise it lists only the ring buffer. The next use of the GPU then hangs:
+> `i915 ... GPU HANG: ecode 12:10:...`. That the GPU uses unbound addresses is inferred, not proven.
+>
+> **Change:** list all resident buffers at each ring start. The release file `ulls-residency-fix.patch` has the
+> change, against the tag `26.05.37020.3`. The branch `26.05-ulls-residency-fix` has it with its unit tests.
+>
+> **Versions:** the hang was reproduced with 26.05.37020.3 and 26.44.40734.8 on an Arrow Lake integrated GPU
+> (0x7d51), kernel 7.0. Other hardware was not tested. `EnableDirectSubmission=0` with `NEOReadDebugKeys=1` avoids
+> the hang without this patch, but requests are slower. Upstream report of the same symptom:
+> [intel/compute-runtime#1058](https://github.com/intel/compute-runtime/issues/1058).
+>
+> **Install** (Ubuntu 26.04 amd64): download the `.deb` file of the release
+> [26.05.37020.3-ulls-residency-fix-1](../../releases/tag/26.05.37020.3-ulls-residency-fix-1), check it with
+> `SHA256SUMS`, then run `sudo apt install ./intel-opencl-icd_*.deb`. The package is the Ubuntu package with the
+> patch.
+>
+> **Scope:** the release has only the OpenCL package. Level Zero applications (`libze-intel-gpu1`) keep the code
+> without the fix. Not tested: concurrent requests, more than one GPU context, the copy engine. Known limits, not
+> tested: host-pointer allocations that are already marked resident can stay out of the list, and the direct
+> submission of the copy engine gets no residency list.
+>
+> **Updates:** the version `26.05.37020.3-1+ullsresidencyfix1` is higher than Ubuntu updates of the same upstream
+> version, so apt does not replace it with them. A newer upstream version from Ubuntu replaces it, and that version
+> does not have the fix. To prevent this, run `sudo apt-mark hold intel-opencl-icd`. The package needs libigc2
+> 2.28.4, so apt holds back newer upstream versions of libigc2. To go back to the Ubuntu package, run
+> `sudo apt-mark unhold intel-opencl-icd` and `sudo apt install --allow-downgrades intel-opencl-icd=26.05.37020.3-1`.
+>
+> **End of life:** this fork ends when an official release has a fix.
+
 # Intel(R) Graphics Compute Runtime for oneAPI Level Zero and OpenCL(TM) Driver
 
 ## Introduction

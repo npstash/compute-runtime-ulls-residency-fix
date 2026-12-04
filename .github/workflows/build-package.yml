@@ -1,0 +1,119 @@
+# Build the Ubuntu package intel-opencl-icd with the patch of this fork.
+# The source and the packaging are those of Ubuntu 26.04. Only the patch of this branch is added.
+# A run by hand or a pull request builds the package. A tag <upstream version>-ulls-residency-fix-<revision> also makes the release.
+name: Build package
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ['*-ulls-residency-fix-*']
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_VERSION: 26.05.37020.3
+  UPSTREAM_COMMIT: a5e0dd79db5ff7b3ed6c5cd3d11064ab7cbb9aa5
+  UBUNTU_VERSION: 26.05.37020.3-1
+  PATCH_REVISION: '1'
+  # The time of the Ubuntu archive: it fixes the versions of the build dependencies.
+  APT_SNAPSHOT: 20261128T000000Z
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: |
+          test "$GITHUB_REF_NAME" = "$UPSTREAM_VERSION-ulls-residency-fix-$PATCH_REVISION"
+      - name: Install the build tools
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          printf 'Acquire::Retries "10";\n' > /etc/apt/apt.conf.d/80-retries
+          sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          # The Ubuntu servers sometimes answer 502 or 503. Retry the index download.
+          update_index() {
+            for attempt in 1 2 3 4 5; do
+              apt-get update -q --error-on=any && return 0
+              test "$attempt" -lt 5 || return 1
+              sleep $((attempt * 60))
+            done
+          }
+          update_index
+          apt-get install -y -q --no-install-recommends ca-certificates
+          # A setting, not an option of one command: else apt combines the snapshot with the live archive.
+          printf 'APT::Snapshot "%s";\n' "$APT_SNAPSHOT" > /etc/apt/apt.conf.d/90-snapshot
+          update_index
+          apt-get upgrade -y -q
+          apt-get install -y -q --no-install-recommends build-essential devscripts dpkg-dev git
+          apt-get build-dep -y -q --no-install-recommends "intel-compute-runtime=$UBUNTU_VERSION"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fork
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Build
+        env:
+          DEBFULLNAME: npstash
+          DEBEMAIL: 45963326+npstash@users.noreply.github.com
+          DEB_BUILD_OPTIONS: nocheck
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD/fork"
+          git -C fork fetch -q --depth=1 https://github.com/intel/compute-runtime.git "$UPSTREAM_COMMIT"
+          # The package gets only the changes in shared/source. Fail on a change in other product code.
+          outside=$(git -C fork diff --name-only "$UPSTREAM_COMMIT" HEAD -- . ':!shared/source' ':!shared/test' ':!.github' ':!README.md')
+          if [ -n "$outside" ]; then echo "Changes that the package does not get: $outside"; exit 1; fi
+          git -C fork diff "$UPSTREAM_COMMIT" HEAD -- shared/source > ulls-residency-fix.patch
+          test -s ulls-residency-fix.patch
+          apt-get source -q "intel-compute-runtime=$UBUNTU_VERSION"
+          cp ulls-residency-fix.patch "intel-compute-runtime-$UPSTREAM_VERSION/debian/patches/"
+          cd "intel-compute-runtime-$UPSTREAM_VERSION"
+          echo ulls-residency-fix.patch >> debian/patches/series
+          dch --newversion "$UBUNTU_VERSION+ullsresidencyfix$PATCH_REVISION" --distribution resolute --force-distribution "Unofficial build: list all resident buffers at each ULLS light ring start."
+          dpkg-source --before-build .
+          grep -q appendMissingResidency shared/source/direct_submission/linux/drm_direct_submission.inl
+          dpkg-buildpackage -b -us -uc
+          cd ..
+          mkdir dist
+          cp "intel-opencl-icd_$UBUNTU_VERSION+ullsresidencyfix${PATCH_REVISION}_amd64.deb" ulls-residency-fix.patch dist/
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          dpkg-deb --info ./*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fork
+          sparse-checkout: .github
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: dist
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { cat fork/.github/RELEASE_NOTES.md; printf '\n## SHA-256\n\n```\n'; cat dist/SHA256SUMS; printf '```\n'; } > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
