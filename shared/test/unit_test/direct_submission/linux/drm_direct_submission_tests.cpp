@@ -239,7 +239,7 @@ HWTEST_F(DrmDirectSubmissionTest, givenResidencyListWhenSubmittingThenEachAlloca
 
         MockDrmAllocation allocation(device->getRootDeviceIndex(), AllocationType::buffer, MemoryPool::system4KBPages);
         GraphicsAllocation *allocationPtr = &allocation;
-        EXPECT_EQ(MemoryOperationsStatus::success, handler->makeResident(device.get(), ArrayRef<GraphicsAllocation *>(&allocationPtr, 1), false, false));
+        EXPECT_EQ(MemoryOperationsStatus::success, handler->makeResident(device.get(), std::span<GraphicsAllocation *>(&allocationPtr, 1), false, false));
         handler->obtainAndResetNewResourcesSinceLastRingSubmit();
 
         auto ringBuffer = drmDirectSubmission.ringCommandStream.getGraphicsAllocation();

@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <span>
 #include <unordered_set>
 
 namespace NEO {
